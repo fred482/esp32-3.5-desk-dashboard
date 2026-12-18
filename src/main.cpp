@@ -13,13 +13,14 @@
 namespace {
 
 constexpr uint32_t weatherRefreshMs = 30UL * 60UL * 1000UL;
+constexpr uint32_t weatherRetryMs = 60UL * 1000UL;
 constexpr uint32_t dashboardTextColor = 0x000000;
 constexpr uint16_t displayWidth = 480;
 constexpr uint16_t displayHeight = 320;
 constexpr uint8_t backlightPin = 27;
 constexpr uint8_t backlightChannel = 7;
 constexpr uint16_t lvglBufferRows = 20;
-constexpr uint16_t touchPressureThreshold = 250;
+constexpr uint16_t touchPressureThreshold = 120;
 constexpr uint32_t dashboardTouchCooldownMs = 300;
 constexpr uint16_t keyboardHeight = 160;
 constexpr char reminderStartTime[] = "04:00";
@@ -75,6 +76,7 @@ int currentWeatherCode = -1;
 uint32_t lastWeatherFetchMs = 0;
 uint32_t lastUiRefreshMs = 0;
 uint32_t wifiConnectStartedMs = 0;
+bool weatherFetchFailed = false;
 bool hasWeatherLocation = false;
 bool connectingToWifi = false;
 bool pageUsesBackgroundImage = false;
@@ -373,6 +375,21 @@ String urlEncode(const String &value) {
   return encoded;
 }
 
+bool hasUsableWifiForHttp(String &error) {
+  if (WiFi.status() != WL_CONNECTED) {
+    error = "WLAN nicht verbunden.";
+    return false;
+  }
+
+  const int32_t rssi = WiFi.RSSI();
+  if (rssi <= -80) {
+    error = "WLAN-Signal zu schwach (RSSI " + String(rssi) +
+            " dBm; erforderlich > -80 dBm).";
+    return false;
+  }
+  return true;
+}
+
 bool httpGet(const String &url, String &body, String &error) {
   WiFiClient client;
   HTTPClient http;
@@ -380,8 +397,7 @@ bool httpGet(const String &url, String &body, String &error) {
   http.setConnectTimeout(4000);
   http.setTimeout(4000);
   http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
-  if (WiFi.status() != WL_CONNECTED) {
-    error = "WLAN nicht verbunden.";
+  if (!hasUsableWifiForHttp(error)) {
     http.end();
     return false;
   }
@@ -391,8 +407,7 @@ bool httpGet(const String &url, String &body, String &error) {
     http.end();
     return false;
   }
-  if (WiFi.status() != WL_CONNECTED) {
-    error = "WLAN-Verbindung getrennt.";
+  if (!hasUsableWifiForHttp(error)) {
     http.end();
     return false;
   }
@@ -422,8 +437,9 @@ bool httpGet(const String &url, String &body, String &error) {
 
 bool updateWeather() {
   const bool updated = [&]() {
-    if (WiFi.status() != WL_CONNECTED) {
-      lastError = "Wetter: keine WLAN-Verbindung.";
+    String networkError;
+    if (!hasUsableWifiForHttp(networkError)) {
+      lastError = networkError;
       weatherSummary = lastError;
       return false;
     }
@@ -472,10 +488,11 @@ bool updateWeather() {
     preferences.putFloat("temperature", currentTemperature);
     preferences.putInt("weatherCode", currentWeatherCode);
     lastError = "";
-    lastWeatherFetchMs = millis();
     return true;
   }();
 
+  lastWeatherFetchMs = millis();
+  weatherFetchFailed = !updated;
   tft.setTouch(touchCalibration);
   return updated;
 }
@@ -1597,6 +1614,7 @@ void updateWifiConnection() {
     configTzTime("UTC0", "pool.ntp.org", "time.cloudflare.com");
     lastError = "";
     lastWeatherFetchMs = 0;
+    weatherFetchFailed = false;
     if (statusLabel != nullptr && lv_obj_is_valid(statusLabel)) {
       lv_label_set_text(statusLabel, "Verbunden. Uhrzeit und Wetter werden geladen.");
     }
@@ -1690,11 +1708,21 @@ void loop() {
     lastUiRefreshMs = now;
   }
 
+  const uint32_t weatherInterval =
+      weatherFetchFailed ? weatherRetryMs : weatherRefreshMs;
   if (WiFi.status() == WL_CONNECTED && time(nullptr) >= 1700000000 &&
-      (lastWeatherFetchMs == 0 || now - lastWeatherFetchMs >= weatherRefreshMs)) {
-    updateWeather();
+      (lastWeatherFetchMs == 0 ||
+       now - lastWeatherFetchMs >= weatherInterval)) {
+    String networkError;
+    if (hasUsableWifiForHttp(networkError)) {
+      updateWeather();
+    } else {
+      lastError = networkError;
+      weatherSummary = lastError;
+      lastWeatherFetchMs = millis();
+      weatherFetchFailed = true;
+    }
     refreshDashboard();
-    lastWeatherFetchMs = millis();
   }
 
   delay(5);
