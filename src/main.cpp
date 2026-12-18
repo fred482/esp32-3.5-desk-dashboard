@@ -128,19 +128,17 @@ void flushDisplay(lv_display_t *display, const lv_area_t *area,
 }
 
 void readTouch(lv_indev_t *, lv_indev_data_t *data) {
-  const uint32_t now = millis();
-
   uint16_t x;
   uint16_t y;
   if (!tft.getTouch(&x, &y, touchPressureThreshold)) {
     static uint32_t lastTouchProbeMs = 0;
-    if (now - lastTouchProbeMs >= 1000) {
+    if ((uint32_t)(millis() - lastTouchProbeMs) >= 1000) {
       uint16_t rawX = 0;
       uint16_t rawY = 0;
       const uint16_t pressure = tft.getTouchRawZ();
       tft.getTouchRaw(&rawX, &rawY);
       Serial.printf("[TOUCH] probe z=%u raw=(%u,%u)\n", pressure, rawX, rawY);
-      lastTouchProbeMs = now;
+      lastTouchProbeMs = millis();
     }
     data->state = LV_INDEV_STATE_RELEASED;
     touchWasPressed = false;
@@ -422,58 +420,63 @@ bool httpGet(const String &url, String &body, String &error) {
 }
 
 bool updateWeather() {
-  if (WiFi.status() != WL_CONNECTED) {
-    lastError = "Wetter: keine WLAN-Verbindung.";
-    weatherSummary = lastError;
-    return false;
-  }
+  const bool updated = [&]() {
+    if (WiFi.status() != WL_CONNECTED) {
+      lastError = "Wetter: keine WLAN-Verbindung.";
+      weatherSummary = lastError;
+      return false;
+    }
 
-  if (!hasWeatherLocation) {
-    lastError = "Bitte zuerst einen Wetterort einstellen.";
-    weatherSummary = lastError;
-    return false;
-  }
+    if (!hasWeatherLocation) {
+      lastError = "Bitte zuerst einen Wetterort einstellen.";
+      weatherSummary = lastError;
+      return false;
+    }
 
-  String url = "http://api.open-meteo.com/v1/forecast?latitude=";
-  url += String(weatherLatitude, 5);
-  url += "&longitude=" + String(weatherLongitude, 5);
-  url += "&current=temperature_2m,weather_code&timezone=auto";
+    String url = "http://api.open-meteo.com/v1/forecast?latitude=";
+    url += String(weatherLatitude, 5);
+    url += "&longitude=" + String(weatherLongitude, 5);
+    url += "&current=temperature_2m,weather_code&timezone=auto";
 
-  String body;
-  String error;
-  if (!httpGet(url, body, error)) {
-    lastError = error;
-    weatherSummary = error;
-    return false;
-  }
+    String body;
+    String error;
+    if (!httpGet(url, body, error)) {
+      lastError = error;
+      weatherSummary = error;
+      return false;
+    }
 
-  JsonDocument document;
-  const DeserializationError parseError = deserializeJson(document, body);
-  if (parseError) {
-    lastError = "Wetterdaten ungueltig: " + String(parseError.c_str());
-    weatherSummary = lastError;
-    return false;
-  }
+    JsonDocument document;
+    const DeserializationError parseError = deserializeJson(document, body);
+    if (parseError) {
+      lastError = "Wetterdaten ungueltig: " + String(parseError.c_str());
+      weatherSummary = lastError;
+      return false;
+    }
 
-  JsonObject current = document["current"];
-  if (current.isNull() || current["temperature_2m"].isNull() ||
-      current["weather_code"].isNull()) {
-    lastError = "Wetterdienst lieferte keine aktuellen Werte.";
-    weatherSummary = lastError;
-    return false;
-  }
+    JsonObject current = document["current"];
+    if (current.isNull() || current["temperature_2m"].isNull() ||
+        current["weather_code"].isNull()) {
+      lastError = "Wetterdienst lieferte keine aktuellen Werte.";
+      weatherSummary = lastError;
+      return false;
+    }
 
-  currentTemperature = current["temperature_2m"].as<float>();
-  currentWeatherCode = current["weather_code"].as<int>();
-  weatherUtcOffsetSeconds = document["utc_offset_seconds"] | 3600;
-  preferences.putInt("utcOffset", weatherUtcOffsetSeconds);
-  weatherSummary = String(currentTemperature, 1) + " C, " +
-                   weatherDescription(currentWeatherCode);
-  preferences.putFloat("temperature", currentTemperature);
-  preferences.putInt("weatherCode", currentWeatherCode);
-  lastError = "";
-  lastWeatherFetchMs = millis();
-  return true;
+    currentTemperature = current["temperature_2m"].as<float>();
+    currentWeatherCode = current["weather_code"].as<int>();
+    weatherUtcOffsetSeconds = document["utc_offset_seconds"] | 3600;
+    preferences.putInt("utcOffset", weatherUtcOffsetSeconds);
+    weatherSummary = String(currentTemperature, 1) + " C, " +
+                     weatherDescription(currentWeatherCode);
+    preferences.putFloat("temperature", currentTemperature);
+    preferences.putInt("weatherCode", currentWeatherCode);
+    lastError = "";
+    lastWeatherFetchMs = millis();
+    return true;
+  }();
+
+  tft.setTouch(touchCalibration);
+  return updated;
 }
 
 bool fetchWeatherLocationSuggestions(
