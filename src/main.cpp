@@ -128,15 +128,6 @@ void readTouch(lv_indev_t *, lv_indev_data_t *data) {
   uint16_t x;
   uint16_t y;
   if (!tft.getTouch(&x, &y, touchPressureThreshold)) {
-    static uint32_t lastTouchProbeMs = 0;
-    if ((uint32_t)(millis() - lastTouchProbeMs) >= 1000) {
-      uint16_t rawX = 0;
-      uint16_t rawY = 0;
-      const uint16_t pressure = tft.getTouchRawZ();
-      tft.getTouchRaw(&rawX, &rawY);
-      Serial.printf("[TOUCH] probe z=%u raw=(%u,%u)\n", pressure, rawX, rawY);
-      lastTouchProbeMs = millis();
-    }
     data->state = LV_INDEV_STATE_RELEASED;
     return;
   }
@@ -397,6 +388,8 @@ bool httpGet(const String &url, String &body, String &error) {
   http.setConnectTimeout(4000);
   http.setTimeout(4000);
   http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
+  const char *responseHeaders[] = {"Transfer-Encoding"};
+  http.collectHeaders(responseHeaders, 1);
   if (!hasUsableWifiForHttp(error)) {
     http.end();
     return false;
@@ -424,7 +417,129 @@ bool httpGet(const String &url, String &body, String &error) {
     return false;
   }
 
-  body = http.getString();
+  WiFiClient *stream = http.getStreamPtr();
+  if (stream == nullptr) {
+    error = "HTTP-Antwortstream ist nicht verfuegbar.";
+    http.end();
+    return false;
+  }
+
+  body = "";
+  const int contentLength = http.getSize();
+  String transferEncoding = http.header("Transfer-Encoding");
+  transferEncoding.toLowerCase();
+  const bool chunked = transferEncoding.indexOf("chunked") >= 0;
+  bool bodyComplete = contentLength == 0;
+  bool readFailed = false;
+  String chunkSizeLine;
+  uint32_t chunkBytesRemaining = 0;
+  uint8_t chunkTerminatorPosition = 0;
+  enum class ChunkReadState : uint8_t { Size, Data, DataTerminator };
+  ChunkReadState chunkState = ChunkReadState::Size;
+
+  const uint32_t readStart = millis();
+  while ((http.connected() || stream->available() > 0) &&
+         !bodyComplete && !readFailed &&
+         (uint32_t)(millis() - readStart) < 3000) {
+    if (stream->available() <= 0) {
+      delay(1);
+      continue;
+    }
+
+    const int value = stream->read();
+    if (value < 0) {
+      delay(1);
+      continue;
+    }
+
+    const char character = static_cast<char>(value);
+    if (!chunked) {
+      body += character;
+      bodyComplete =
+          contentLength >= 0 &&
+          body.length() >= static_cast<size_t>(contentLength);
+      continue;
+    }
+
+    switch (chunkState) {
+      case ChunkReadState::Size:
+        if (character == '\n') {
+          const int extensionPosition = chunkSizeLine.indexOf(';');
+          if (extensionPosition >= 0) {
+            chunkSizeLine.remove(extensionPosition);
+          }
+          chunkSizeLine.trim();
+          if (chunkSizeLine.isEmpty()) {
+            readFailed = true;
+            break;
+          }
+
+          char *end = nullptr;
+          const unsigned long chunkSize =
+              strtoul(chunkSizeLine.c_str(), &end, 16);
+          if (end == chunkSizeLine.c_str() || *end != '\0' ||
+              chunkSize > UINT32_MAX) {
+            readFailed = true;
+            break;
+          }
+          chunkSizeLine = "";
+          if (chunkSize == 0) {
+            bodyComplete = true;
+          } else {
+            chunkBytesRemaining = static_cast<uint32_t>(chunkSize);
+            chunkState = ChunkReadState::Data;
+          }
+        } else if (character != '\r') {
+          if (chunkSizeLine.length() >= 16) {
+            readFailed = true;
+          } else {
+            chunkSizeLine += character;
+          }
+        }
+        break;
+
+      case ChunkReadState::Data:
+        body += character;
+        if (--chunkBytesRemaining == 0) {
+          chunkState = ChunkReadState::DataTerminator;
+          chunkTerminatorPosition = 0;
+        }
+        break;
+
+      case ChunkReadState::DataTerminator:
+        if ((chunkTerminatorPosition == 0 && character != '\r') ||
+            (chunkTerminatorPosition == 1 && character != '\n')) {
+          readFailed = true;
+        } else if (++chunkTerminatorPosition == 2) {
+          chunkState = ChunkReadState::Size;
+        }
+        break;
+    }
+  }
+
+  if (!chunked && contentLength < 0 && !http.connected() &&
+      stream->available() == 0) {
+    bodyComplete = true;
+  }
+  if ((uint32_t)(millis() - readStart) >= 3000) {
+    body = "";
+    error = "HTTP-Lesezeitlimit von 3000 ms ueberschritten.";
+    http.end();
+    return false;
+  }
+  if (readFailed) {
+    body = "";
+    error = "Ungueltige HTTP-Chunk-Antwort.";
+    http.end();
+    return false;
+  }
+  if (!bodyComplete) {
+    body = "";
+    error = "HTTP-Verbindung vor vollstaendigem Body beendet.";
+    http.end();
+    return false;
+  }
+
   if (WiFi.status() != WL_CONNECTED) {
     body = "";
     error = "WLAN-Verbindung getrennt.";
