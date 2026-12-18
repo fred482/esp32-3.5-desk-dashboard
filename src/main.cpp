@@ -875,14 +875,20 @@ lv_obj_t *makeButton(lv_obj_t *parent, const String &text, int x, int y,
 void dismissDashboardReminder(lv_event_t *event);
 void activityCallback(lv_event_t *event);
 
-void refreshDashboard() {
-  if (clockLabel != nullptr && lv_obj_is_valid(clockLabel)) {
-    const String clockTime = currentLocalTime();
-    if (clockTime != lastDisplayedClockTime) {
-      lv_label_set_text(clockLabel, clockTime.c_str());
-      lastDisplayedClockTime = clockTime;
-    }
+void updateClock() {
+  if (clockLabel == nullptr || !lv_obj_is_valid(clockLabel)) {
+    return;
   }
+
+  const String clockTime = currentLocalTime();
+  if (clockTime != lastDisplayedClockTime) {
+    lv_label_set_text(clockLabel, clockTime.c_str());
+    lastDisplayedClockTime = clockTime;
+  }
+}
+
+void refreshDashboard() {
+  updateClock();
   if (dateLabel != nullptr && lv_obj_is_valid(dateLabel)) {
     lv_label_set_text(dateLabel, currentLocalDateLabel().c_str());
   }
@@ -998,19 +1004,6 @@ void createKeyboard(lv_obj_t *textarea) {
 void preparePage(uint32_t background = 0x101827,
                  uint32_t textColor = 0xF5F7FA,
                  bool useBackgroundImage = false) {
-  currentScreen = lv_scr_act();
-  pageUsesBackgroundImage = useBackgroundImage;
-  lv_obj_clean(currentScreen);
-  lv_obj_add_event_cb(currentScreen, activityCallback, LV_EVENT_PRESSED, nullptr);
-  setBacklight(0.8f);
-  lv_obj_set_style_bg_color(currentScreen, lv_color_hex(background), LV_PART_MAIN);
-  if (useBackgroundImage) {
-    lv_obj_set_style_bg_image_src(currentScreen, &backgroundImage, LV_PART_MAIN);
-    lv_obj_set_style_bg_image_opa(currentScreen, LV_OPA_COVER, LV_PART_MAIN);
-  }
-  lv_obj_set_style_text_color(currentScreen, lv_color_hex(textColor), LV_PART_MAIN);
-  lv_obj_set_style_text_opa(currentScreen, LV_OPA_COVER, LV_PART_MAIN);
-  lv_obj_set_style_text_font(currentScreen, &lv_font_montserrat_14, LV_PART_MAIN);
   clockLabel = nullptr;
   lastDisplayedClockTime = "";
   dateLabel = nullptr;
@@ -1039,6 +1032,20 @@ void preparePage(uint32_t background = 0x101827,
   locationSuggestionPending = false;
   locationSuggestionQuery = "";
   reminderPanelSignature = "";
+
+  currentScreen = lv_scr_act();
+  pageUsesBackgroundImage = useBackgroundImage;
+  lv_obj_clean(currentScreen);
+  lv_obj_add_event_cb(currentScreen, activityCallback, LV_EVENT_PRESSED, nullptr);
+  setBacklight(0.8f);
+  lv_obj_set_style_bg_color(currentScreen, lv_color_hex(background), LV_PART_MAIN);
+  if (useBackgroundImage) {
+    lv_obj_set_style_bg_image_src(currentScreen, &backgroundImage, LV_PART_MAIN);
+    lv_obj_set_style_bg_image_opa(currentScreen, LV_OPA_COVER, LV_PART_MAIN);
+  }
+  lv_obj_set_style_text_color(currentScreen, lv_color_hex(textColor), LV_PART_MAIN);
+  lv_obj_set_style_text_opa(currentScreen, LV_OPA_COVER, LV_PART_MAIN);
+  lv_obj_set_style_text_font(currentScreen, &lv_font_montserrat_14, LV_PART_MAIN);
 }
 
 lv_obj_t *makeLabel(lv_obj_t *parent, const String &text, int x, int y,
@@ -1179,9 +1186,6 @@ void showDashboard() {
                          dashboardTextColor);
   lv_obj_clear_flag(clockLabel, LV_OBJ_FLAG_CLICKABLE);
   lv_obj_set_style_text_font(clockLabel, &lv_font_montserrat_48, LV_PART_MAIN);
-  lv_obj_set_style_transform_pivot_x(clockLabel, 0, LV_PART_MAIN);
-  lv_obj_set_style_transform_pivot_y(clockLabel, 0, LV_PART_MAIN);
-  lv_obj_set_style_transform_scale(clockLabel, 350, LV_PART_MAIN);
   lv_obj_set_style_text_letter_space(clockLabel, 3, LV_PART_MAIN);
   dateLabel = makeLabel(currentScreen, "Datum wird geladen", 215, 8, 255, 68,
                         dashboardTextColor);
