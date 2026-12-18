@@ -1,10 +1,9 @@
 # Schreibtisch-Dashboard fuer ESP32 3,5 Zoll
 
-Die Firmware ist fuer das im Produktbild vermutete Board `ESP32-3248S035R`
-eingerichtet: 320 x 480 Pixel, resistiver Touch, ST7796-Display und
-XPT2046-Touchcontroller. Die Oberflaeche wird im Querformat (480 x 320)
-angezeigt. Das genaue Platinenmodell muss nach Erhalt des Geraets noch mit dem
-Aufdruck auf der Platine abgeglichen werden.
+Die Firmware ist fuer das verifizierte Board `E32R35T (ESP32-32E, 3.5-Zoll
+ST7796, XPT2046)` eingerichtet. Das Display hat 320 x 480 Pixel und wird im
+Querformat mit 480 x 320 logischen Pixeln betrieben. Display und resistiver
+Touchcontroller verwenden HSPI.
 
 ## Funktionen
 
@@ -35,8 +34,12 @@ Aufdruck auf der Platine abgeglichen werden.
 - Bluetooth-LE-Suche: zeigt Namen, Adresse und Signalstaerke gefundener
   Geraete; es wird nicht gekoppelt oder verbunden
 
-Termine, Erinnerungen und WLAN-Zugangsdaten werden lokal im ESP32-NVS
-gespeichert. Wetter kommt ueber Open-Meteo; fuer die Ortssuche und
+Termine, Erinnerungen, WLAN-Zugangsdaten und Wetterort werden lokal im ESP32-NVS
+gespeichert. WLAN wird direkt in den Einstellungen eingerichtet: **WLAN
+suchen**, Netzwerk antippen, Passwort eingeben und verbinden. Es gibt kein
+Web- oder Captive-Portal und keine separate Konfigurationsdatei. Der Wetterort
+wird ebenfalls am Display unter **Einstellungen > Wetterort aendern** gesucht
+und gespeichert. Wetter kommt ueber Open-Meteo; fuer Ortssuche und
 Wetterabfrage wird eine Internetverbindung benoetigt.
 
 ## Bauen und flashen
@@ -47,5 +50,5 @@ Wetterabfrage wird eine Internetverbindung benoetigt.
 4. In PlatformIO **Upload** auswaehlen.
 5. Den seriellen Monitor mit 115200 Baud oeffnen.
 
-Der Build laesst sich auch im Terminal mit `python3 -m platformio run`
-ausfuehren. Ein Flashen auf echte Hardware war hier noch nicht moeglich.
+Der Build laesst sich im Terminal mit `pio run` ausfuehren. Die fertige Firmware
+liegt danach unter `.pio/build/desk-display/firmware.bin`.
