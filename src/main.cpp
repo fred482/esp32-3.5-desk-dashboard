@@ -1104,11 +1104,9 @@ void showSettings() {
             10, 55, 460, 40, 0x000000);
   makeButton(currentScreen, "WLAN suchen", 10, 105, 220, 48,
              [](lv_event_t *) { showWifiNetworks(); });
-  makeLabel(currentScreen, "Bluetooth deaktiviert", 245, 105, 225, 48,
-            0x000000);
   makeButton(currentScreen, "Wetterort aendern", 10, 165, 220, 48,
              [](lv_event_t *) { showWeatherLocationForm(); });
-  makeButton(currentScreen, "Kalender", 245, 165, 225, 48,
+  makeButton(currentScreen, "Kalender", 245, 105, 225, 48,
              calendarButtonCallback);
   makeButton(currentScreen, "Zurueck", 10, 225, 220, 48,
              backToDashboard);
