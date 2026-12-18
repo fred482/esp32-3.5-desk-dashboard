@@ -8,18 +8,15 @@ Touchcontroller verwenden HSPI.
 ## Funktionen
 
 - Dashboard mit Uhrzeit, Datum, Wetterort und aktuellen Wetterdaten
-- Das Hintergrundbild wird auf das Displayformat angepasst und auf Dashboard
-  sowie Bildschirmschoner angezeigt. Schwarze Schrift und helle transparente
-  Flaechen sorgen fuer gute Lesbarkeit.
-- Bildschirmschoner nach 30 Sekunden ohne Beruehrung; verwendet dieselbe
-  Uhr-, Datum- und Wetteransicht wie das Dashboard, zeigt aber keine Termine.
-  Faellige Erinnerungen erscheinen auf der rechten Seite und koennen direkt
-  angetippt werden. Die Erinnerung ist dann fuer den heutigen Tag erledigt und
-  erscheint wieder zur naechsten taeglichen, woechentlichen oder monatlichen
-  Wiederholung.
-- Ein beliebiger Bereich ausser einer Erinnerung beendet den Bildschirmschoner
-  und oeffnet das normale Dashboard. Die unteren Dashboard-Schaltflaechen fuehren
-  zu Einstellungen, Kalender oder Erinnerungen.
+- Das Hintergrundbild wird auf das Displayformat angepasst und auf dem Dashboard
+  angezeigt. Schwarze Schrift und helle transparente Flaechen sorgen fuer gute
+  Lesbarkeit.
+- Das Display bleibt dauerhaft aktiv und schaltet nicht nach einer
+  Inaktivitaetszeit in einen Bildschirmschoner oder Schlafmodus.
+- Faellige Erinnerungen erscheinen auf dem Dashboard. **X** erledigt nur das
+  aktuelle Vorkommen; sie erscheinen wieder zur naechsten taeglichen,
+  woechentlichen oder monatlichen Wiederholung. Die unteren
+  Dashboard-Schaltflaechen fuehren zu Einstellungen, Kalender oder Erinnerungen.
 - Wetterort kann jederzeit am Touchdisplay geaendert werden
 - WLAN-Suche mit Signalstaerke; Netzwerk antippen, Passwort eingeben und
   verbinden

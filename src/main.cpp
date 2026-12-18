@@ -13,7 +13,6 @@
 
 namespace {
 
-constexpr uint32_t screensaverDelayMs = 30000;
 constexpr uint32_t weatherRefreshMs = 30UL * 60UL * 1000UL;
 constexpr uint32_t dashboardTextColor = 0x000000;
 constexpr uint16_t displayWidth = 480;
@@ -55,7 +54,7 @@ struct WeatherLocationSuggestion {
   float longitude;
 };
 
-enum class DashboardAction : uint8_t { None, Wake, Settings, Calendar, Reminders };
+enum class DashboardAction : uint8_t { None, Settings, Calendar, Reminders };
 
 Preferences preferences;
 TFT_eSPI tft;
@@ -77,21 +76,13 @@ int32_t weatherUtcOffsetSeconds = 3600;
 float currentTemperature = NAN;
 int currentWeatherCode = -1;
 uint32_t lastWeatherFetchMs = 0;
-uint32_t lastActivityMs = 0;
 uint32_t lastUiRefreshMs = 0;
 uint32_t wifiConnectStartedMs = 0;
 bool hasWeatherLocation = false;
 bool connectingToWifi = false;
-bool screenSaverActive = false;
-bool wakeRequested = false;
 bool dashboardActive = false;
 bool pageUsesBackgroundImage = false;
 bool touchWasPressed = false;
-bool hasTouchActionTimestamp = false;
-bool wakeLockActive = false;
-uint32_t lastTouchActionMs = 0;
-uint32_t wakeLockStartedMs = 0;
-DashboardAction touchActionOnPress = DashboardAction::None;
 DashboardAction pendingTouchAction = DashboardAction::None;
 
 lv_obj_t *currentScreen = nullptr;
@@ -156,38 +147,21 @@ void readTouch(lv_indev_t *, lv_indev_data_t *data) {
     return;
   }
 
-  lastActivityMs = now;
-
   if (!touchWasPressed) {
     touchWasPressed = true;
-    touchActionOnPress = DashboardAction::None;
 
-    const bool withinWakeLock =
-        wakeLockActive && now - wakeLockStartedMs < 400;
-    if (wakeLockActive && !withinWakeLock) {
-      wakeLockActive = false;
+    DashboardAction actionOnPress = DashboardAction::None;
+    if (dashboardActive && y >= 245) {
+      if (x < 160) {
+        actionOnPress = DashboardAction::Settings;
+      } else if (x < 320) {
+        actionOnPress = DashboardAction::Calendar;
+      } else {
+        actionOnPress = DashboardAction::Reminders;
+      }
     }
-    const bool touchDebounced =
-        hasTouchActionTimestamp && now - lastTouchActionMs < 300;
-
-    if (!withinWakeLock && !touchDebounced) {
-      if (screenSaverActive) {
-        touchActionOnPress = DashboardAction::Wake;
-      } else if (dashboardActive && y >= 245) {
-        if (x < 160) {
-          touchActionOnPress = DashboardAction::Settings;
-        } else if (x < 320) {
-          touchActionOnPress = DashboardAction::Calendar;
-        } else {
-          touchActionOnPress = DashboardAction::Reminders;
-        }
-      }
-
-      if (touchActionOnPress != DashboardAction::None) {
-        lastTouchActionMs = now;
-        hasTouchActionTimestamp = true;
-        pendingTouchAction = touchActionOnPress;
-      }
+    if (actionOnPress != DashboardAction::None) {
+      pendingTouchAction = actionOnPress;
     }
   }
 
@@ -616,7 +590,6 @@ lv_obj_t *makeButton(lv_obj_t *parent, const String &text, int x, int y,
                      uint32_t textColor = 0xFFFFFF,
                      lv_opa_t backgroundOpacity = LV_OPA_COVER);
 void dismissDashboardReminder(lv_event_t *event);
-void dismissScreenSaverReminder(lv_event_t *event);
 void activityCallback(lv_event_t *event);
 
 void refreshDashboard() {
@@ -677,48 +650,26 @@ void refreshDashboard() {
             continue;
           }
           ++dueCount;
-          const uint8_t displayLimit =
-              screenSaverActive ? 5 : maxDashboardReminders;
-          if (displayed >= displayLimit) {
+          if (displayed >= maxDashboardReminders) {
             continue;
           }
 
           lv_obj_t *row = lv_obj_create(reminderPanel);
           lv_obj_set_pos(row, 0, displayed * 34);
-          lv_obj_set_size(row, screenSaverActive ? 220 : 215, 32);
+          lv_obj_set_size(row, 215, 32);
           lv_obj_set_style_pad_all(row, 1, LV_PART_MAIN);
-          if (screenSaverActive) {
-            lv_obj_remove_flag(row, LV_OBJ_FLAG_SCROLLABLE);
-            lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE);
-            lv_obj_set_style_bg_opa(row, LV_OPA_COVER, LV_PART_MAIN);
-            lv_obj_set_style_bg_color(row, lv_color_white(), LV_PART_MAIN);
-            lv_obj_set_style_radius(row, 6, LV_PART_MAIN);
-            lv_obj_add_event_cb(row, activityCallback, LV_EVENT_PRESSED, nullptr);
-            lv_obj_add_event_cb(
-                row, dismissScreenSaverReminder, LV_EVENT_CLICKED,
-                reinterpret_cast<void *>(static_cast<uintptr_t>(i)));
-            lv_obj_t *label = lv_label_create(row);
-            lv_label_set_text(label, reminders[i].title.c_str());
-            lv_label_set_long_mode(label, LV_LABEL_LONG_WRAP);
-            lv_obj_set_pos(label, 6, 2);
-            lv_obj_set_size(label, 208, 28);
-            lv_obj_set_style_text_color(label, lv_color_hex(dashboardTextColor),
-                                        LV_PART_MAIN);
-            lv_obj_set_style_text_opa(label, LV_OPA_COVER, LV_PART_MAIN);
-          } else {
-            makeLabel(row, reminders[i].title, 2, 1, 174, 28,
-                      dashboardTextColor);
-            makeButton(row, "X", 180, 0, 32, 30, dismissDashboardReminder,
-                       reinterpret_cast<void *>(static_cast<uintptr_t>(i)),
-                       0xFFFFFF, dashboardTextColor, LV_OPA_70);
-          }
+          makeLabel(row, reminders[i].title, 2, 1, 174, 28,
+                    dashboardTextColor);
+          makeButton(row, "X", 180, 0, 32, 30, dismissDashboardReminder,
+                     reinterpret_cast<void *>(static_cast<uintptr_t>(i)),
+                     0xFFFFFF, dashboardTextColor, LV_OPA_70);
           ++displayed;
         }
       }
       if (dueCount == 0) {
         makeLabel(reminderPanel, "Keine faelligen Erinnerungen", 4, 4, 215, 30,
                   dashboardTextColor);
-      } else if (!screenSaverActive && dueCount > maxDashboardReminders) {
+      } else if (dueCount > maxDashboardReminders) {
         makeLabel(reminderPanel,
                   String("+ ") + String(dueCount - maxDashboardReminders) +
                       " weitere",
@@ -730,16 +681,11 @@ void refreshDashboard() {
 
 void activityCallback(lv_event_t *event) {
   if (lv_event_get_code(event) == LV_EVENT_PRESSED) {
-    lastActivityMs = millis();
     Serial.println("[UI] LVGL pressed");
-    if (screenSaverActive) {
-      wakeRequested = true;
-    }
   }
 }
 
 void keyboardValueChanged(lv_event_t *) {
-  lastActivityMs = millis();
   Serial.println("[UI] keyboard input");
 }
 
@@ -918,24 +864,10 @@ void calendarButtonCallback(lv_event_t *) {
   showCalendar();
 }
 
-void wakeFromScreenSaver() {
-  wakeRequested = false;
-  showDashboard();
-  wakeLockStartedMs = millis();
-  wakeLockActive = true;
-  Serial.println("[UI] wake -> dashboard");
-}
-
 void processTouchAction() {
   const DashboardAction action = pendingTouchAction;
   pendingTouchAction = DashboardAction::None;
-  if (action != DashboardAction::None) {
-    lastActivityMs = millis();
-  }
   switch (action) {
-    case DashboardAction::Wake:
-      wakeFromScreenSaver();
-      break;
     case DashboardAction::Settings:
       Serial.println("[UI] open settings");
       showSettings();
@@ -954,9 +886,6 @@ void processTouchAction() {
 }
 
 void showDashboard() {
-  screenSaverActive = false;
-  wakeRequested = false;
-  lastActivityMs = millis();
   preparePage(0x101827, dashboardTextColor, true);
 
   clockLabel = makeLabel(currentScreen, "--:--", 14, 28, 198, 70,
@@ -1020,34 +949,6 @@ void showDashboard() {
   lv_obj_move_foreground(calendarButton);
   lv_obj_move_foreground(remindersButton);
   dashboardActive = true;
-}
-
-void showScreenSaver() {
-  screenSaverActive = true;
-  wakeRequested = false;
-  preparePage(0x030712, dashboardTextColor, true);
-  setBacklight(0.18f);
-  clockLabel = makeLabel(currentScreen, "--:--", 12, 4, 200, 60,
-                         dashboardTextColor);
-  lv_obj_set_style_text_font(clockLabel, &lv_font_montserrat_48, LV_PART_MAIN);
-  dateLabel = makeLabel(currentScreen, "Datum wird geladen", 215, 8, 255, 54,
-                        dashboardTextColor);
-  lv_obj_set_style_text_font(dateLabel, &lv_font_montserrat_24, LV_PART_MAIN);
-  weatherLabel = makeLabel(currentScreen, weatherSummary, 12, 86, 210, 78,
-                           dashboardTextColor);
-  makeContrastPanel(currentScreen, 238, 64, 234, 207);
-  makeLabel(currentScreen, "Erinnerungen", 245, 70, 220, 24,
-            dashboardTextColor);
-  reminderPanel = lv_obj_create(currentScreen);
-  lv_obj_set_pos(reminderPanel, 245, 96);
-  lv_obj_set_size(reminderPanel, 220, 172);
-  lv_obj_set_style_pad_all(reminderPanel, 2, LV_PART_MAIN);
-  lv_obj_set_style_bg_opa(reminderPanel, LV_OPA_TRANSP, LV_PART_MAIN);
-  lv_obj_set_style_border_width(reminderPanel, 0, LV_PART_MAIN);
-  makeContrastPanel(currentScreen, 8, 274, 220, 38);
-  makeLabel(currentScreen, "Antippen zum Erledigen", 12, 278, 210, 25,
-            dashboardTextColor);
-  refreshDashboard();
 }
 
 void connectToWifi(const String &ssid, const String &password) {
@@ -1198,8 +1099,6 @@ void showBluetoothDevices() {
 }
 
 void showSettings() {
-  screenSaverActive = false;
-  lastActivityMs = millis();
   preparePage(0xF5F7FA, 0x000000);
   makeLabel(currentScreen, "Einstellungen", 10, 15, 300, 32, 0x000000);
   makeLabel(currentScreen, "Wetterort: " +
@@ -1325,7 +1224,6 @@ void locationSuggestionSelected(lv_event_t *event) {
 }
 
 void locationInputChanged(lv_event_t *event) {
-  lastActivityMs = millis();
   String query = lv_textarea_get_text(
       static_cast<lv_obj_t *>(lv_event_get_target(event)));
   query.trim();
@@ -1492,27 +1390,11 @@ void dismissDashboardReminder(lv_event_t *event) {
   refreshDashboard();
 }
 
-void dismissScreenSaverReminder(lv_event_t *event) {
-  const uintptr_t index = reinterpret_cast<uintptr_t>(lv_event_get_user_data(event));
-  const String today = currentLocalDate();
-  if (index >= maxReminders || reminders[index].title.isEmpty() || today.isEmpty()) {
-    return;
-  }
-
-  reminders[index].dismissedDate = today;
-  preferences.putString(reminderKey('x', index).c_str(), today);
-  wakeRequested = false;
-  lastActivityMs = millis();
-  refreshDashboard();
-}
-
 void showReminders() {
   renderRemindersPage();
 }
 
 void renderRemindersPage() {
-  screenSaverActive = false;
-  lastActivityMs = millis();
   preparePage(0xF5F7FA, 0x000000);
   makeLabel(currentScreen, "Erinnerungen", 10, 10, 300, 30, 0x000000);
   makeLabel(currentScreen, "Gespeichert (X loescht)", 10, 34, 220, 22, 0x000000);
@@ -1647,8 +1529,6 @@ void deleteAppointment(lv_event_t *event) {
 }
 
 void showCalendar() {
-  screenSaverActive = false;
-  lastActivityMs = millis();
   preparePage(0xF5F7FA, 0x000000);
   makeLabel(currentScreen, "Kalender", 10, 10, 300, 30, 0x000000);
   makeLabel(currentScreen, "Gespeichert (X loescht)", 10, 34, 220, 22, 0x000000);
@@ -1813,6 +1693,7 @@ void setup() {
   setBacklight(0.8f);
   NimBLEDevice::init("");
   WiFi.mode(WIFI_STA);
+  WiFi.setSleep(false);
   WiFi.setAutoReconnect(false);
   startWifiConnectionIfSaved();
   showDashboard();
@@ -1829,18 +1710,6 @@ void loop() {
   processLocationSuggestionDebounce();
 
   updateWifiConnection();
-  if (wakeRequested) {
-    if (screenSaverActive) {
-      wakeFromScreenSaver();
-    } else {
-      wakeRequested = false;
-      showDashboard();
-    }
-  }
-  // Temporarily disabled so the screen saver cannot cover active pages.
-  // if (!screenSaverActive && now - lastActivityMs >= screensaverDelayMs) {
-  //   showScreenSaver();
-  // }
 
   if (now - lastUiRefreshMs >= 1000) {
     refreshDashboard();
