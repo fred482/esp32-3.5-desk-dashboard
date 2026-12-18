@@ -1693,7 +1693,6 @@ void setup() {
   setBacklight(0.8f);
   NimBLEDevice::init("");
   WiFi.mode(WIFI_STA);
-  WiFi.setSleep(false);
   WiFi.setAutoReconnect(false);
   startWifiConnectionIfSaved();
   showDashboard();
