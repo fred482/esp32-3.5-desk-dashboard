@@ -5,7 +5,9 @@
 #include <Preferences.h>
 #include <WiFi.h>
 #include <esp_heap_caps.h>
+#include <freertos/FreeRTOS.h>
 #include <lvgl.h>
+#include <lwip/dns.h>
 #include <time.h>
 
 #include "background_image.h"
@@ -77,10 +79,17 @@ uint32_t lastWeatherFetchMs = 0;
 uint32_t lastUiRefreshMs = 0;
 uint32_t wifiConnectStartedMs = 0;
 bool weatherFetchFailed = false;
+bool weatherBlockedOnCurrentWifi = false;
 bool hasWeatherLocation = false;
 bool connectingToWifi = false;
 bool pageUsesBackgroundImage = false;
 uint32_t lastDashboardActionMs = 0;
+portMUX_TYPE dnsCallbackMux = portMUX_INITIALIZER_UNLOCKED;
+char dnsCallbackHost[254] = {};
+bool dnsCallbackActive = false;
+bool dnsCallbackComplete = false;
+bool dnsCallbackSucceeded = false;
+uint32_t dnsCallbackAddress = 0;
 
 lv_obj_t *currentScreen = nullptr;
 lv_obj_t *clockLabel = nullptr;
@@ -366,6 +375,96 @@ String urlEncode(const String &value) {
   return encoded;
 }
 
+void dnsResolutionCallback(const char *name, const ip_addr_t *address,
+                           void *) {
+  portENTER_CRITICAL(&dnsCallbackMux);
+  if (dnsCallbackActive && name != nullptr &&
+      strcmp(name, dnsCallbackHost) == 0) {
+    dnsCallbackSucceeded =
+        address != nullptr && IP_IS_V4(address) &&
+        address->u_addr.ip4.addr != 0;
+    if (dnsCallbackSucceeded) {
+      dnsCallbackAddress = address->u_addr.ip4.addr;
+    }
+    dnsCallbackComplete = true;
+  }
+  portEXIT_CRITICAL(&dnsCallbackMux);
+}
+
+bool resolveHostWithTimeout(const String &host, IPAddress &serverIp,
+                            String &error) {
+  if (serverIp.fromString(host.c_str())) {
+    return true;
+  }
+  if (host.length() >= sizeof(dnsCallbackHost)) {
+    error = "DNS-Hostname ist zu lang.";
+    return false;
+  }
+
+  portENTER_CRITICAL(&dnsCallbackMux);
+  strlcpy(dnsCallbackHost, host.c_str(), sizeof(dnsCallbackHost));
+  dnsCallbackActive = true;
+  dnsCallbackComplete = false;
+  dnsCallbackSucceeded = false;
+  dnsCallbackAddress = 0;
+  portEXIT_CRITICAL(&dnsCallbackMux);
+
+  ip_addr_t resolvedAddress = {};
+  const err_t dnsResult =
+      dns_gethostbyname(host.c_str(), &resolvedAddress,
+                        dnsResolutionCallback, nullptr);
+  if (dnsResult == ERR_OK) {
+    portENTER_CRITICAL(&dnsCallbackMux);
+    dnsCallbackActive = false;
+    portEXIT_CRITICAL(&dnsCallbackMux);
+    if (IP_IS_V4(&resolvedAddress) &&
+        resolvedAddress.u_addr.ip4.addr != 0) {
+      serverIp = resolvedAddress.u_addr.ip4.addr;
+      return true;
+    }
+    error = "DNS lieferte keine IPv4-Adresse.";
+    return false;
+  }
+  if (dnsResult != ERR_INPROGRESS) {
+    portENTER_CRITICAL(&dnsCallbackMux);
+    dnsCallbackActive = false;
+    portEXIT_CRITICAL(&dnsCallbackMux);
+    error = "DNS-Aufloesung konnte nicht gestartet werden.";
+    return false;
+  }
+
+  const uint32_t resolveStart = millis();
+  while ((uint32_t)(millis() - resolveStart) < 3000) {
+    bool complete;
+    bool succeeded;
+    uint32_t resolvedIp;
+    portENTER_CRITICAL(&dnsCallbackMux);
+    complete = dnsCallbackComplete;
+    succeeded = dnsCallbackSucceeded;
+    resolvedIp = dnsCallbackAddress;
+    if (complete) {
+      dnsCallbackActive = false;
+    }
+    portEXIT_CRITICAL(&dnsCallbackMux);
+
+    if (complete) {
+      if (succeeded) {
+        serverIp = resolvedIp;
+        return true;
+      }
+      error = "DNS-Hostname konnte nicht aufgeloest werden.";
+      return false;
+    }
+    delay(1);
+  }
+
+  portENTER_CRITICAL(&dnsCallbackMux);
+  dnsCallbackActive = false;
+  portEXIT_CRITICAL(&dnsCallbackMux);
+  error = "DNS-Aufloesung nach 3000 ms abgebrochen.";
+  return false;
+}
+
 bool hasUsableWifiForHttp(String &error) {
   if (WiFi.status() != WL_CONNECTED) {
     error = "WLAN nicht verbunden.";
@@ -387,7 +486,7 @@ bool httpGet(const String &url, String &body, String &error) {
   client.setTimeout(4000);
   http.setConnectTimeout(4000);
   http.setTimeout(4000);
-  http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
+  http.setFollowRedirects(HTTPC_DISABLE_FOLLOW_REDIRECTS);
   const char *responseHeaders[] = {"Transfer-Encoding"};
   http.collectHeaders(responseHeaders, 1);
   if (!hasUsableWifiForHttp(error)) {
@@ -395,12 +494,54 @@ bool httpGet(const String &url, String &body, String &error) {
     return false;
   }
 
-  if (!http.begin(client, url)) {
+  if (!url.startsWith("http://")) {
+    error = "Nur HTTP-URLs werden unterstuetzt.";
+    http.end();
+    return false;
+  }
+
+  const uint16_t port = 80;
+  const int authorityStart = 7;
+  const int pathStart = url.indexOf('/', authorityStart);
+  const int queryStart = url.indexOf('?', authorityStart);
+  int authorityEnd = url.length();
+  if (pathStart >= 0) {
+    authorityEnd = pathStart;
+  } else if (queryStart >= 0) {
+    authorityEnd = queryStart;
+  }
+  const String host = url.substring(authorityStart, authorityEnd);
+  const String path = pathStart >= 0
+                          ? url.substring(pathStart)
+                          : (queryStart >= 0
+                                 ? "/" + url.substring(queryStart)
+                                 : String("/"));
+  if (host.isEmpty()) {
+    error = "HTTP-URL enthaelt keinen Hostnamen.";
+    http.end();
+    return false;
+  }
+
+  IPAddress serverIp;
+  if (!resolveHostWithTimeout(host, serverIp, error)) {
+    http.end();
+    return false;
+  }
+  if (!hasUsableWifiForHttp(error)) {
+    http.end();
+    return false;
+  }
+  if (!http.begin(client, host, port, path)) {
     error = "HTTP-Verbindung konnte nicht gestartet werden.";
     http.end();
     return false;
   }
   if (!hasUsableWifiForHttp(error)) {
+    http.end();
+    return false;
+  }
+  if (!client.connect(serverIp, port, 4000)) {
+    error = "TCP-Verbindung zur aufgeloesten IP fehlgeschlagen.";
     http.end();
     return false;
   }
@@ -608,6 +749,11 @@ bool updateWeather() {
 
   lastWeatherFetchMs = millis();
   weatherFetchFailed = !updated;
+  if (!updated && WiFi.status() == WL_CONNECTED) {
+    weatherBlockedOnCurrentWifi = true;
+    Serial.println(
+        "[NET] Wetter-Sync fuer dieses WLAN pausiert (kein Internet/Captive-Portal).");
+  }
   tft.setTouch(touchCalibration);
   return updated;
 }
@@ -681,6 +827,7 @@ void saveWeatherLocation(
   preferences.putFloat("latitude", weatherLatitude);
   preferences.putFloat("longitude", weatherLongitude);
   preferences.putBool("hasLocation", true);
+  weatherBlockedOnCurrentWifi = false;
   updateWeather();
 }
 
@@ -1726,6 +1873,7 @@ void updateWifiConnection() {
 
   if (WiFi.status() == WL_CONNECTED) {
     connectingToWifi = false;
+    weatherBlockedOnCurrentWifi = false;
     configTzTime("UTC0", "pool.ntp.org", "time.cloudflare.com");
     lastError = "";
     lastWeatherFetchMs = 0;
@@ -1825,7 +1973,8 @@ void loop() {
 
   const uint32_t weatherInterval =
       weatherFetchFailed ? weatherRetryMs : weatherRefreshMs;
-  if (WiFi.status() == WL_CONNECTED && time(nullptr) >= 1700000000 &&
+  if (WiFi.status() == WL_CONNECTED && !weatherBlockedOnCurrentWifi &&
+      time(nullptr) >= 1700000000 &&
       (lastWeatherFetchMs == 0 ||
        now - lastWeatherFetchMs >= weatherInterval)) {
     String networkError;
