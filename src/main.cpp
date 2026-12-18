@@ -2,10 +2,10 @@
 #include <ArduinoJson.h>
 #include <HTTPClient.h>
 #include <TFT_eSPI.h>
-#include <NimBLEDevice.h>
 #include <Preferences.h>
 #include <WiFi.h>
 #include <esp_heap_caps.h>
+#include <esp_task_wdt.h>
 #include <lvgl.h>
 #include <time.h>
 
@@ -27,7 +27,6 @@ constexpr uint8_t maxAppointments = 12;
 constexpr uint8_t maxReminders = 8;
 constexpr uint8_t maxDashboardReminders = 2;
 constexpr uint8_t maxWifiNetworks = 16;
-constexpr uint32_t bleScanSeconds = 5;
 constexpr uint8_t maxWeatherLocationSuggestions = 4;
 constexpr uint32_t locationSuggestionDebounceMs = 600;
 
@@ -400,14 +399,33 @@ String urlEncode(const String &value) {
 bool httpGet(const String &url, String &body, String &error) {
   WiFiClient client;
   HTTPClient http;
-  http.setTimeout(8000);
+  client.setTimeout(4000);
+  http.setConnectTimeout(4000);
+  http.setTimeout(4000);
   http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
+  if (WiFi.status() != WL_CONNECTED) {
+    error = "WLAN nicht verbunden.";
+    http.end();
+    return false;
+  }
+
   if (!http.begin(client, url)) {
     error = "HTTP-Verbindung konnte nicht gestartet werden.";
+    http.end();
+    return false;
+  }
+  if (WiFi.status() != WL_CONNECTED) {
+    error = "WLAN-Verbindung getrennt.";
+    http.end();
     return false;
   }
 
   const int responseCode = http.GET();
+  if (WiFi.status() != WL_CONNECTED) {
+    error = "WLAN-Verbindung getrennt.";
+    http.end();
+    return false;
+  }
   if (responseCode != HTTP_CODE_OK) {
     error = "HTTP Fehler: " + String(responseCode);
     http.end();
@@ -415,6 +433,12 @@ bool httpGet(const String &url, String &body, String &error) {
   }
 
   body = http.getString();
+  if (WiFi.status() != WL_CONNECTED) {
+    body = "";
+    error = "WLAN-Verbindung getrennt.";
+    http.end();
+    return false;
+  }
   http.end();
   return true;
 }
@@ -848,7 +872,6 @@ void showCalendar();
 void showReminders();
 void renderRemindersPage();
 void showWifiNetworks();
-void showBluetoothDevices();
 void showWeatherLocationForm();
 void locationSuggestionSelected(lv_event_t *event);
 void locationInputChanged(lv_event_t *event);
@@ -1074,33 +1097,6 @@ void showWifiNetworks() {
   }
 }
 
-void showBluetoothDevices() {
-  NimBLEScan *scan = NimBLEDevice::getScan();
-  scan->setActiveScan(true);
-  NimBLEScanResults results = scan->start(bleScanSeconds, false);
-
-  String devices;
-  for (int i = 0; i < results.getCount(); ++i) {
-    NimBLEAdvertisedDevice device = results.getDevice(i);
-    const String name = device.haveName() ? String(device.getName().c_str())
-                                          : "(ohne Namen)";
-    devices += name + "\n" + String(device.getAddress().toString().c_str()) +
-               "  " + String(device.getRSSI()) + " dBm\n\n";
-  }
-  scan->clearResults();
-
-  preparePage();
-  makeLabel(currentScreen, "Bluetooth-LE in der Naehe", 10, 12, 300, 34, 0xFBBF24);
-  makeButton(currentScreen, "Zurueck", 330, 8, 140, 38, settingsButtonCallback);
-  lv_obj_t *list = lv_obj_create(currentScreen);
-  styleLightSurface(list);
-  lv_obj_set_pos(list, 10, 55);
-  lv_obj_set_size(list, 460, 255);
-  lv_obj_set_scrollbar_mode(list, LV_SCROLLBAR_MODE_AUTO);
-  makeLabel(list, devices.isEmpty() ? "Keine BLE-Geraete gefunden." : devices,
-            8, 8, 430, 230);
-}
-
 void showSettings() {
   preparePage(0xF5F7FA, 0x000000);
   makeLabel(currentScreen, "Einstellungen", 10, 15, 300, 32, 0x000000);
@@ -1109,8 +1105,8 @@ void showSettings() {
             10, 55, 460, 40, 0x000000);
   makeButton(currentScreen, "WLAN suchen", 10, 105, 220, 48,
              [](lv_event_t *) { showWifiNetworks(); });
-  makeButton(currentScreen, "Bluetooth suchen", 245, 105, 225, 48,
-             [](lv_event_t *) { showBluetoothDevices(); });
+  makeLabel(currentScreen, "Bluetooth deaktiviert", 245, 105, 225, 48,
+            0x000000);
   makeButton(currentScreen, "Wetterort aendern", 10, 165, 220, 48,
              [](lv_event_t *) { showWeatherLocationForm(); });
   makeButton(currentScreen, "Kalender", 245, 165, 225, 48,
@@ -1666,6 +1662,16 @@ void setup() {
   Serial.begin(115200);
   delay(500);
   Serial.println("[BOOT] touch-v10");
+  const esp_err_t watchdogInit = esp_task_wdt_init(15, true);
+  if (watchdogInit != ESP_OK) {
+    Serial.printf("[WDT] Init fehlgeschlagen: %s\n",
+                  esp_err_to_name(watchdogInit));
+  }
+  const esp_err_t watchdogAdd = esp_task_wdt_add(nullptr);
+  if (watchdogAdd != ESP_OK) {
+    Serial.printf("[WDT] Loop-Task konnte nicht registriert werden: %s\n",
+                  esp_err_to_name(watchdogAdd));
+  }
 
   preferences.begin("deskdisplay", false);
   loadSavedSettings();
@@ -1694,7 +1700,6 @@ void setup() {
   ledcSetup(backlightChannel, 5000, 8);
   ledcAttachPin(backlightPin, backlightChannel);
   setBacklight(0.8f);
-  NimBLEDevice::init("");
   WiFi.mode(WIFI_STA);
   WiFi.setAutoReconnect(false);
   startWifiConnectionIfSaved();
@@ -1703,6 +1708,7 @@ void setup() {
 }
 
 void loop() {
+  esp_task_wdt_reset();
   static uint32_t previousTick = millis();
   const uint32_t now = millis();
   lv_tick_inc(now - previousTick);
