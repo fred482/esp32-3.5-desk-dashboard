@@ -5,10 +5,6 @@
 #include <Preferences.h>
 #include <WiFi.h>
 #include <esp_heap_caps.h>
-#include <esp_task_wdt.h>
-#include <freertos/FreeRTOS.h>
-#include <freertos/queue.h>
-#include <freertos/task.h>
 #include <lvgl.h>
 #include <time.h>
 
@@ -56,19 +52,6 @@ struct WeatherLocationSuggestion {
   float longitude;
 };
 
-struct WeatherFetchTaskParameters {
-  float latitude;
-  float longitude;
-};
-
-struct WeatherFetchResult {
-  bool success;
-  float temperature;
-  int weatherCode;
-  int32_t utcOffsetSeconds;
-  char error[128];
-};
-
 enum class DashboardAction : uint8_t { None, Settings, Calendar, Reminders };
 
 Preferences preferences;
@@ -93,8 +76,6 @@ int currentWeatherCode = -1;
 uint32_t lastWeatherFetchMs = 0;
 uint32_t lastUiRefreshMs = 0;
 uint32_t wifiConnectStartedMs = 0;
-QueueHandle_t weatherFetchResults = nullptr;
-bool weatherFetchPending = false;
 bool hasWeatherLocation = false;
 bool connectingToWifi = false;
 bool dashboardActive = false;
@@ -461,122 +442,64 @@ bool httpGet(const String &url, String &body, String &error) {
   return true;
 }
 
-// DNS resolution inside WiFiClient::connect can exceed HTTP's connect timeout.
-void weatherFetchTask(void *parameter) {
-  const WeatherFetchTaskParameters request =
-      *static_cast<WeatherFetchTaskParameters *>(parameter);
-  delete static_cast<WeatherFetchTaskParameters *>(parameter);
+bool updateWeather() {
+  const bool updated = [&]() {
+    if (WiFi.status() != WL_CONNECTED) {
+      lastError = "Wetter: keine WLAN-Verbindung.";
+      weatherSummary = lastError;
+      return false;
+    }
 
-  WeatherFetchResult result = {};
-  if (WiFi.status() != WL_CONNECTED) {
-    strlcpy(result.error, "Wetter: keine WLAN-Verbindung.",
-            sizeof(result.error));
-  } else {
+    if (!hasWeatherLocation) {
+      lastError = "Bitte zuerst einen Wetterort einstellen.";
+      weatherSummary = lastError;
+      return false;
+    }
+
     String url = "http://api.open-meteo.com/v1/forecast?latitude=";
-    url += String(request.latitude, 5);
-    url += "&longitude=" + String(request.longitude, 5);
+    url += String(weatherLatitude, 5);
+    url += "&longitude=" + String(weatherLongitude, 5);
     url += "&current=temperature_2m,weather_code&timezone=auto";
 
     String body;
     String error;
     if (!httpGet(url, body, error)) {
-      error.toCharArray(result.error, sizeof(result.error));
-    } else {
-      JsonDocument document;
-      const DeserializationError parseError = deserializeJson(document, body);
-      if (parseError) {
-        String parseErrorMessage =
-            "Wetterdaten ungueltig: " + String(parseError.c_str());
-        parseErrorMessage.toCharArray(result.error, sizeof(result.error));
-      } else {
-        JsonObject current = document["current"];
-        if (current.isNull() || current["temperature_2m"].isNull() ||
-            current["weather_code"].isNull()) {
-          strlcpy(result.error, "Wetterdienst lieferte keine aktuellen Werte.",
-                  sizeof(result.error));
-        } else {
-          result.success = true;
-          result.temperature = current["temperature_2m"].as<float>();
-          result.weatherCode = current["weather_code"].as<int>();
-          result.utcOffsetSeconds =
-              document["utc_offset_seconds"] | 3600;
-        }
-      }
+      lastError = error;
+      weatherSummary = error;
+      return false;
     }
-  }
 
-  xQueueSend(weatherFetchResults, &result, portMAX_DELAY);
-  vTaskDelete(nullptr);
-}
+    JsonDocument document;
+    const DeserializationError parseError = deserializeJson(document, body);
+    if (parseError) {
+      lastError = "Wetterdaten ungueltig: " + String(parseError.c_str());
+      weatherSummary = lastError;
+      return false;
+    }
 
-void updateWeather() {
-  if (WiFi.status() != WL_CONNECTED) {
-    lastError = "Wetter: keine WLAN-Verbindung.";
-    weatherSummary = lastError;
-    return;
-  }
-  if (!hasWeatherLocation) {
-    lastError = "Bitte zuerst einen Wetterort einstellen.";
-    weatherSummary = lastError;
+    JsonObject current = document["current"];
+    if (current.isNull() || current["temperature_2m"].isNull() ||
+        current["weather_code"].isNull()) {
+      lastError = "Wetterdienst lieferte keine aktuellen Werte.";
+      weatherSummary = lastError;
+      return false;
+    }
+
+    currentTemperature = current["temperature_2m"].as<float>();
+    currentWeatherCode = current["weather_code"].as<int>();
+    weatherUtcOffsetSeconds = document["utc_offset_seconds"] | 3600;
+    preferences.putInt("utcOffset", weatherUtcOffsetSeconds);
+    weatherSummary = String(currentTemperature, 1) + " C, " +
+                     weatherDescription(currentWeatherCode);
+    preferences.putFloat("temperature", currentTemperature);
+    preferences.putInt("weatherCode", currentWeatherCode);
+    lastError = "";
     lastWeatherFetchMs = millis();
-    return;
-  }
-  if (weatherFetchPending) {
-    return;
-  }
-  if (weatherFetchResults == nullptr) {
-    lastError = "Wetterabruf-Task konnte nicht gestartet werden.";
-    weatherSummary = lastError;
-    lastWeatherFetchMs = millis();
-    return;
-  }
-
-  auto *request = new (std::nothrow)
-      WeatherFetchTaskParameters{weatherLatitude, weatherLongitude};
-  if (request == nullptr) {
-    lastError = "Nicht genug Speicher fuer den Wetterabruf.";
-    weatherSummary = lastError;
-    lastWeatherFetchMs = millis();
-    return;
-  }
-
-  weatherFetchPending = true;
-  if (xTaskCreate(weatherFetchTask, "weatherFetch", 8192, request, 1,
-                  nullptr) != pdPASS) {
-    delete request;
-    weatherFetchPending = false;
-    lastError = "Wetterabruf-Task konnte nicht gestartet werden.";
-    weatherSummary = lastError;
-    lastWeatherFetchMs = millis();
-  }
-}
-
-bool processWeatherFetchResult() {
-  WeatherFetchResult result;
-  if (weatherFetchResults == nullptr ||
-      xQueueReceive(weatherFetchResults, &result, 0) != pdTRUE) {
-    return false;
-  }
-
-  weatherFetchPending = false;
-  lastWeatherFetchMs = millis();
-  tft.setTouch(touchCalibration);
-  if (!result.success) {
-    lastError = result.error;
-    weatherSummary = lastError;
     return true;
-  }
+  }();
 
-  currentTemperature = result.temperature;
-  currentWeatherCode = result.weatherCode;
-  weatherUtcOffsetSeconds = result.utcOffsetSeconds;
-  preferences.putInt("utcOffset", weatherUtcOffsetSeconds);
-  weatherSummary = String(currentTemperature, 1) + " C, " +
-                   weatherDescription(currentWeatherCode);
-  preferences.putFloat("temperature", currentTemperature);
-  preferences.putInt("weatherCode", currentWeatherCode);
-  lastError = "";
-  return true;
+  tft.setTouch(touchCalibration);
+  return updated;
 }
 
 bool fetchWeatherLocationSuggestions(
@@ -1738,21 +1661,6 @@ void setup() {
   Serial.begin(115200);
   delay(500);
   Serial.println("[BOOT] touch-v10");
-  const esp_err_t watchdogInit = esp_task_wdt_init(15, true);
-  if (watchdogInit != ESP_OK) {
-    Serial.printf("[WDT] Init fehlgeschlagen: %s\n",
-                  esp_err_to_name(watchdogInit));
-  }
-  const esp_err_t watchdogAdd = esp_task_wdt_add(nullptr);
-  if (watchdogAdd != ESP_OK) {
-    Serial.printf("[WDT] Loop-Task konnte nicht registriert werden: %s\n",
-                  esp_err_to_name(watchdogAdd));
-  }
-  weatherFetchResults = xQueueCreate(1, sizeof(WeatherFetchResult));
-  if (weatherFetchResults == nullptr) {
-    Serial.println("[WETTER] Ergebnis-Queue konnte nicht erstellt werden.");
-  }
-
   preferences.begin("deskdisplay", false);
   loadSavedSettings();
   lv_init();
@@ -1788,7 +1696,6 @@ void setup() {
 }
 
 void loop() {
-  esp_task_wdt_reset();
   static uint32_t previousTick = millis();
   const uint32_t now = millis();
   lv_tick_inc(now - previousTick);
@@ -1804,14 +1711,11 @@ void loop() {
     lastUiRefreshMs = now;
   }
 
-  if (processWeatherFetchResult()) {
-    refreshDashboard();
-  }
-
   if (WiFi.status() == WL_CONNECTED && time(nullptr) >= 1700000000 &&
       (lastWeatherFetchMs == 0 || now - lastWeatherFetchMs >= weatherRefreshMs)) {
     updateWeather();
     refreshDashboard();
+    lastWeatherFetchMs = millis();
   }
 
   delay(5);
