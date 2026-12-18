@@ -20,6 +20,7 @@ constexpr uint8_t backlightPin = 27;
 constexpr uint8_t backlightChannel = 7;
 constexpr uint16_t lvglBufferRows = 20;
 constexpr uint16_t touchPressureThreshold = 250;
+constexpr uint32_t dashboardTouchCooldownMs = 300;
 constexpr uint16_t keyboardHeight = 160;
 constexpr char reminderStartTime[] = "04:00";
 constexpr uint8_t maxAppointments = 12;
@@ -52,8 +53,6 @@ struct WeatherLocationSuggestion {
   float longitude;
 };
 
-enum class DashboardAction : uint8_t { None, Settings, Calendar, Reminders };
-
 Preferences preferences;
 TFT_eSPI tft;
 lv_color_t *displayBuffer = nullptr;
@@ -78,10 +77,8 @@ uint32_t lastUiRefreshMs = 0;
 uint32_t wifiConnectStartedMs = 0;
 bool hasWeatherLocation = false;
 bool connectingToWifi = false;
-bool dashboardActive = false;
 bool pageUsesBackgroundImage = false;
-bool touchWasPressed = false;
-DashboardAction pendingTouchAction = DashboardAction::None;
+uint32_t lastDashboardActionMs = 0;
 
 lv_obj_t *currentScreen = nullptr;
 lv_obj_t *clockLabel = nullptr;
@@ -139,26 +136,7 @@ void readTouch(lv_indev_t *, lv_indev_data_t *data) {
       lastTouchProbeMs = millis();
     }
     data->state = LV_INDEV_STATE_RELEASED;
-    touchWasPressed = false;
     return;
-  }
-
-  if (!touchWasPressed) {
-    touchWasPressed = true;
-
-    DashboardAction actionOnPress = DashboardAction::None;
-    if (dashboardActive && y >= 245) {
-      if (x < 160) {
-        actionOnPress = DashboardAction::Settings;
-      } else if (x < 320) {
-        actionOnPress = DashboardAction::Calendar;
-      } else {
-        actionOnPress = DashboardAction::Reminders;
-      }
-    }
-    if (actionOnPress != DashboardAction::None) {
-      pendingTouchAction = actionOnPress;
-    }
   }
 
   data->state = LV_INDEV_STATE_PRESSED;
@@ -741,7 +719,6 @@ void createKeyboard(lv_obj_t *textarea) {
 void preparePage(uint32_t background = 0x101827,
                  uint32_t textColor = 0xF5F7FA,
                  bool useBackgroundImage = false) {
-  dashboardActive = false;
   currentScreen = lv_scr_act();
   pageUsesBackgroundImage = useBackgroundImage;
   lv_obj_clean(currentScreen);
@@ -889,24 +866,30 @@ void calendarButtonCallback(lv_event_t *) {
   showCalendar();
 }
 
-void processTouchAction() {
-  const DashboardAction action = pendingTouchAction;
-  pendingTouchAction = DashboardAction::None;
-  switch (action) {
-    case DashboardAction::Settings:
-      Serial.println("[UI] open settings");
-      showSettings();
-      break;
-    case DashboardAction::Calendar:
-      Serial.println("[UI] open calendar");
-      showCalendar();
-      break;
-    case DashboardAction::Reminders:
-      Serial.println("[UI] open reminders");
-      showReminders();
-      break;
-    case DashboardAction::None:
-      break;
+bool dashboardActionCooldownElapsed() {
+  const uint32_t now = millis();
+  if (now - lastDashboardActionMs < dashboardTouchCooldownMs) {
+    return false;
+  }
+  lastDashboardActionMs = now;
+  return true;
+}
+
+void dashboardSettingsButtonCallback(lv_event_t *) {
+  if (dashboardActionCooldownElapsed()) {
+    showSettings();
+  }
+}
+
+void dashboardCalendarButtonCallback(lv_event_t *) {
+  if (dashboardActionCooldownElapsed()) {
+    showCalendar();
+  }
+}
+
+void dashboardRemindersButtonCallback(lv_event_t *) {
+  if (dashboardActionCooldownElapsed()) {
+    showReminders();
   }
 }
 
@@ -960,20 +943,19 @@ void showDashboard() {
 
   lv_obj_t *settingsButton = makeButton(
       currentScreen, "Einstellungen", 10, 258, 145, 50,
-      nullptr, nullptr, 0xFFFFFF, dashboardTextColor,
+      dashboardSettingsButtonCallback, nullptr, 0xFFFFFF, dashboardTextColor,
       LV_OPA_70);
   lv_obj_t *calendarButton = makeButton(
       currentScreen, "Kalender", 165, 258, 145, 50,
-      nullptr, nullptr, 0xFFFFFF, dashboardTextColor,
+      dashboardCalendarButtonCallback, nullptr, 0xFFFFFF, dashboardTextColor,
       LV_OPA_70);
   lv_obj_t *remindersButton = makeButton(
       currentScreen, "Erinnerungen", 320, 258, 150, 50,
-      nullptr, nullptr, 0xFFFFFF,
+      dashboardRemindersButtonCallback, nullptr, 0xFFFFFF,
       dashboardTextColor, LV_OPA_70);
   lv_obj_move_foreground(settingsButton);
   lv_obj_move_foreground(calendarButton);
   lv_obj_move_foreground(remindersButton);
-  dashboardActive = true;
 }
 
 void connectToWifi(const String &ssid, const String &password) {
@@ -1699,7 +1681,6 @@ void loop() {
   lv_tick_inc(now - previousTick);
   previousTick = now;
   lv_timer_handler();
-  processTouchAction();
   processLocationSuggestionDebounce();
 
   updateWifiConnection();
